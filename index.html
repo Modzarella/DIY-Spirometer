@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Venturi Spirometer — Dashboard Akuisisi Data</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Venturi Spirometer</h1>
+      <span class="subtitle">ESP32-S3 Web Serial • 50 Hz</span>
+    </div>
+
+    <div class="serial-controls">
+      <span id="serialStatusBadge" class="badge badge-muted">USB Terputus</span>
+      <span id="deviceStateBadge" class="badge badge-idle">STANDBY</span>
+      <button id="btnConnect" class="btn btn-primary">Hubungkan USB</button>
+      <button id="btnArm" class="btn btn-success" disabled>Mulai Tes (s)</button>
+      <button id="btnStop" class="btn btn-danger" disabled>Stop (x)</button>
+      <button id="btnSimulate" class="btn btn-outline" title="Uji tampilan & export tanpa ESP32">Simulasi Tes</button>
+    </div>
+  </header>
+
+  <div id="browserWarning" class="warning-banner hidden">
+    Browser ini belum mendukung Web Serial API. Gunakan <b>Google Chrome</b>, <b>Edge</b>, atau <b>Brave</b> di laptop untuk mengambil data langsung dari ESP32-S3 (mode baca/export data JSON tetap berfungsi).
+  </div>
+
+  <div class="layout">
+    <!-- SIDEBAR SUBJEK -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <h2>Daftar Subjek</h2>
+        <button id="btnNewSubject" class="btn btn-primary btn-sm">+ Subjek</button>
+      </div>
+
+      <input type="text" id="searchSubject" class="search-input" placeholder="Cari nama atau ID..." />
+
+      <div id="subjectList" class="subject-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="footer-label">Export & Backup Semua Data</div>
+        <div class="btn-grid">
+          <button id="btnExportAllXlsx" class="btn btn-success btn-sm">Excel (.xlsx)</button>
+          <button id="btnExportAllCsv" class="btn btn-outline btn-sm">CSV (.csv)</button>
+          <button id="btnBackupJson" class="btn btn-outline btn-sm">Backup JSON</button>
+          <button id="btnRestoreJson" class="btn btn-outline btn-sm">Restore JSON</button>
+          <input type="file" id="inputRestoreJson" accept=".json" class="hidden" />
+        </div>
+      </div>
+    </aside>
+
+    <!-- WORKSPACE UTAMA -->
+    <main class="main">
+      <div id="emptyState" class="empty-state">
+        <h2>Belum Ada Subjek Dipilih</h2>
+        <p>Tambahkan biodata subjek terlebih dahulu, hubungkan ESP32-S3 via USB, lalu klik <b>Mulai Tes (s)</b> untuk merekam berkali-kali dalam satu profil subjek.</p>
+        <button id="btnEmptyAdd" class="btn btn-primary">+ Tambah Subjek Pertama</button>
+      </div>
+
+      <div id="workspaceContent" class="workspace hidden">
+        <!-- PROFIL SUBJEK AKTIF -->
+        <section class="card subject-card">
+          <div class="subject-info">
+            <div class="subject-title-row">
+              <h2 id="activeSubjectName">-</h2>
+              <span id="activeSubjectId" class="badge badge-muted">-</span>
+              <span id="activeSmokeBadge" class="badge">-</span>
+            </div>
+            <div id="activeSubjectMeta" class="subject-meta"></div>
+          </div>
+          <div class="subject-actions">
+            <button id="btnExportSubjectXlsx" class="btn btn-success btn-sm">Export Subjek (.xlsx)</button>
+            <button id="btnEditSubject" class="btn btn-outline btn-sm">Edit Biodata</button>
+            <button id="btnDeleteSubject" class="btn btn-danger-outline btn-sm">Hapus</button>
+          </div>
+        </section>
+
+        <!-- KARTU METRIK TERAKHIR -->
+        <section class="metrics-grid">
+          <div class="metric-card">
+            <span class="metric-label">FVC</span>
+            <strong id="valFvc">-</strong>
+            <span class="metric-unit">Liter</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">FEV1</span>
+            <strong id="valFev1">-</strong>
+            <span class="metric-unit">Liter</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">FEV1 / FVC</span>
+            <strong id="valRatio">-</strong>
+            <span class="metric-unit">%</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">PEF</span>
+            <strong id="valPef">-</strong>
+            <span class="metric-unit">L/s</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">FEF 25–75%</span>
+            <strong id="valFef">-</strong>
+            <span class="metric-unit">L/s</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">FET</span>
+            <strong id="valFet">-</strong>
+            <span class="metric-unit">detik</span>
+          </div>
+        </section>
+
+        <!-- GRAFIK REAL-TIME & OVERLAY -->
+        <section class="charts-grid">
+          <div class="card chart-card">
+            <h3>Kurva Flow–Volume (L/s vs L)</h3>
+            <div class="chart-wrap">
+              <canvas id="flowVolChart"></canvas>
+            </div>
+          </div>
+          <div class="card chart-card">
+            <h3>Kurva Volume–Time (L vs detik)</h3>
+            <div class="chart-wrap">
+              <canvas id="volTimeChart"></canvas>
+            </div>
+          </div>
+        </section>
+
+        <!-- TABEL RIWAYAT TES SUBJEK -->
+        <section class="card">
+          <div class="section-header">
+            <h3>Riwayat Pengukuran (<span id="testCountLabel">0</span> tes)</h3>
+            <span class="hint">Klik baris untuk melihat angka di kartu metrik</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tes</th>
+                  <th>Waktu</th>
+                  <th>FVC (L)</th>
+                  <th>FEV1 (L)</th>
+                  <th>FEV1/FVC (%)</th>
+                  <th>PEF (L/s)</th>
+                  <th>FEF 25–75%</th>
+                  <th>FET (s)</th>
+                  <th>Status Stop</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="testsTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- LOG SERIAL -->
+        <section class="card">
+          <div class="section-header">
+            <h3>Serial Monitor (115200 baud)</h3>
+            <button id="btnClearLog" class="btn btn-outline btn-sm">Bersihkan Log</button>
+          </div>
+          <pre id="serialLog" class="serial-log"></pre>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL BIODATA SUBJEK -->
+  <div id="subjectModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="modalTitle">Tambah Subjek Baru</h3>
+        <button id="btnCloseModal" class="icon-btn">&times;</button>
+      </div>
+      <form id="subjectForm">
+        <input type="hidden" id="inpId" />
+
+        <div class="form-grid">
+          <div class="form-group span-2">
+            <label for="inpName">Nama Lengkap *</label>
+            <input type="text" id="inpName" required placeholder="Contoh: Budi Santoso" />
+          </div>
+
+          <div class="form-group">
+            <label for="inpGender">Jenis Kelamin *</label>
+            <select id="inpGender" required>
+              <option value="Laki-laki">Laki-laki</option>
+              <option value="Perempuan">Perempuan</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="inpAge">Umur (tahun) *</label>
+            <input type="number" id="inpAge" min="5" max="120" required placeholder="21" />
+          </div>
+
+          <div class="form-group">
+            <label for="inpHeight">Tinggi Badan (cm) *</label>
+            <input type="number" id="inpHeight" step="0.1" min="50" max="250" required placeholder="170" />
+          </div>
+
+          <div class="form-group">
+            <label for="inpWeight">Berat Badan (kg) *</label>
+            <input type="number" id="inpWeight" step="0.1" min="15" max="250" required placeholder="65" />
+          </div>
+
+          <div class="form-group span-2">
+            <label for="inpSmokeStatus">Status Merokok *</label>
+            <select id="inpSmokeStatus" required>
+              <option value="Non-Perokok">Non-Perokok</option>
+              <option value="Perokok Aktif">Perokok Aktif</option>
+              <option value="Mantan Perokok">Mantan Perokok</option>
+              <option value="Vape / Elektrik">Vape / Elektrik</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="inpCigPerDay">Rata-rata Batang / Hari</label>
+            <input type="number" id="inpCigPerDay" min="0" max="100" value="0" />
+          </div>
+
+          <div class="form-group">
+            <label for="inpSmokeYears">Lama Merokok (tahun)</label>
+            <input type="number" id="inpSmokeYears" step="0.5" min="0" max="80" value="0" />
+          </div>
+
+          <div class="form-group">
+            <label for="inpRespHistory">Riwayat Pernapasan</label>
+            <select id="inpRespHistory">
+              <option value="Tidak ada">Tidak ada</option>
+              <option value="Asma">Asma</option>
+              <option value="ISPA < 2 minggu">ISPA &lt; 2 minggu</option>
+              <option value="Alergi / Rhinitis">Alergi / Rhinitis</option>
+              <option value="Lainnya">Lainnya</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="inpExercise">Olahraga Rutin (&ge;2x/minggu)</label>
+            <select id="inpExercise">
+              <option value="Tidak">Tidak</option>
+              <option value="Ya">Ya</option>
+            </select>
+          </div>
+
+          <div class="form-group span-2">
+            <label for="inpNotes">Catatan Tambahan</label>
+            <input type="text" id="inpNotes" placeholder="Misal: perokok kretek, baru sembuh flu, atlet, dll." />
+          </div>
+        </div>
+
+        <div class="calc-preview">
+          <span>BMI: <b id="prevBmi">-</b></span>
+          <span>Indeks Brinkman: <b id="prevBrinkman">0</b></span>
+          <span>Pack-Years: <b id="prevPackYears">0</b></span>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnCancelModal" class="btn btn-outline">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Subjek</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
